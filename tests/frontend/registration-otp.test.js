@@ -137,7 +137,7 @@ test("OTP screen renders: email, 6-digit input, Verify OTP, Resend (with countdo
 });
 
 test("buyer + seller pages switch to the OTP screen after register (no auto-login before OTP); theme preserved", () => {
-  for (const [f, theme] of [["src/components/Buyer/BuyerAuthPage.jsx", "gold"], ["src/components/Seller/SellerAuthPage.jsx", "indigo"]]) {
+  for (const [f, theme] of [["src/components/Buyer/BuyerAuthPage.jsx", "gold"], ["src/components/Seller/SellerAuthPage.jsx", "gold"]]) {
     const src = read(f);
     assert.match(src, /import RegistrationOtpPanel from '\.\.\/Auth\/RegistrationOtpPanel'/, f);
     assert.match(src, /if \(result\.pending\) \{[\s\S]*?setPending\(result\.pending\);[\s\S]*?return;/, f);
