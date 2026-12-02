@@ -1,0 +1,48 @@
+# Unit tests + production build check.
+# Runs on every pull request to main, and is called by both deploy workflows
+# before anything is deployed. Uses no secrets.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit tests and production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Same Node version Railway (Railpack) uses for the API: package.json engines ">=20" → 20.20.2
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20.20.2
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # These suites stub MongoDB and outbound services; they never connect to a real database.
+      - name: Auth and security tests
+        run: node --test tests/auth/*.test.js
+
+      - name: Payments and frontend tests
+        run: node --test tests/payments/*.test.js tests/frontend/*.test.js
+
+      # Build check only — this output is NOT deployed. Vercel builds the real
+      # production bundle itself, with the project's stored environment variables.
+      - name: Production build check
+        run: npm run build
+        env:
+          VITE_API_URL: https://shaadi-sahulat-production.up.railway.app
+          VITE_ML_URL: https://shaadi-sahulat-drab.vercel.app

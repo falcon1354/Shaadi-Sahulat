@@ -1,0 +1,100 @@
+# Deploys the Node API to Railway (project rare-presence, service Shaadi-Sahulat,
+# environment production) on every push to main, after the tests pass.
+#
+# Upload contents are limited by the tracked .railwayignore (API only: no frontend
+# source, no ML services). No Railway variables, database, seed scripts or
+# migrations are touched — this only uploads code and waits for the health check.
+#
+# Required repository secret:
+#   RAILWAY_TOKEN — a Railway *project token* for rare-presence / production.
+name: Deploy API to Railway
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One production API deployment at a time; a newer push waits instead of
+# cancelling a deployment that is already in progress.
+concurrency:
+  group: production-railway-api
+  cancel-in-progress: false
+
+env:
+  RAILWAY_SERVICE_ID: 1aaaf0b8-72cb-4797-934e-831ac6225f26
+  API_HEALTH_URL: https://shaadi-sahulat-production.up.railway.app/api/health
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  deploy:
+    name: Deploy to Railway
+    needs: test
+    # Production deploys only from main (also blocks manual runs on other branches).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check required secret
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error::Missing repository secret RAILWAY_TOKEN (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+
+      - name: Check out code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20.20.2
+
+      - name: Install Railway CLI
+        run: npm install --global --no-audit --no-fund @railway/cli@5.30.4
+
+      - name: Upload and build on Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          railway up --ci --service "$RAILWAY_SERVICE_ID" --message "github-actions ${GITHUB_SHA}"
+
+      - name: Wait for this deployment to go live
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          for i in $(seq 1 60); do
+            status=$(railway deployment list --service "$RAILWAY_SERVICE_ID" --limit 10 --json \
+              | node -e '
+                  let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+                    const list = JSON.parse(s); const arr = Array.isArray(list) ? list : (list.deployments || []);
+                    const d = arr.find(x => String((x.meta || {}).cliMessage || "").includes(process.env.GITHUB_SHA));
+                    process.stdout.write(d ? d.status : "NOT_FOUND");
+                  });')
+            echo "Railway deployment for ${GITHUB_SHA::7}: $status"
+            case "$status" in
+              SUCCESS) exit 0 ;;
+              FAILED|CRASHED|REMOVED|SKIPPED) echo "::error::Railway deployment ended with status $status"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the Railway deployment"; exit 1
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 20); do
+            code=$(curl -s -o health.json -w '%{http_code}' --max-time 15 "$API_HEALTH_URL" || true)
+            if [ "$code" = "200" ] && grep -q '"status":"ok"' health.json; then
+              echo "API health: HTTP 200, status ok"; exit 0
+            fi
+            echo "API health: HTTP $code (attempt $i)"; sleep 6
+          done
+          echo "::error::API health check failed at $API_HEALTH_URL"; exit 1

@@ -1,0 +1,112 @@
+# Deploys the React/Vite frontend to the Vercel project "shaadi-sahulat"
+# (production domain shaadi-sahulat-drab.vercel.app) on every push to main,
+# after the tests pass.
+#
+# The build runs on Vercel (not in this runner) so it uses the project's own
+# stored production variables (VITE_API_URL, VITE_ML_URL, stored as sensitive,
+# so `vercel pull` cannot read them). Upload contents are limited by the tracked
+# .vercelignore. No Vercel environment variables or domains are changed.
+#
+# Required repository secrets:
+#   VERCEL_TOKEN       — Vercel access token with access to the project's team
+#   VERCEL_ORG_ID      — the team ID that owns the project
+#   VERCEL_PROJECT_ID  — the project ID
+name: Deploy frontend to Vercel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-vercel-frontend
+  cancel-in-progress: false
+
+env:
+  PRODUCTION_URL: https://shaadi-sahulat-drab.vercel.app
+  EXPECTED_API_HOST: shaadi-sahulat-production.up.railway.app
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  deploy:
+    name: Deploy to Vercel (production)
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - name: Check required secrets
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$VERCEL_TOKEN" ] || missing="$missing VERCEL_TOKEN"
+          [ -n "$VERCEL_ORG_ID" ] || missing="$missing VERCEL_ORG_ID"
+          [ -n "$VERCEL_PROJECT_ID" ] || missing="$missing VERCEL_PROJECT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secret(s):$missing (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+
+      - name: Check out code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20.20.2
+
+      - name: Install Vercel CLI
+        run: npm install --global --no-audit --no-fund vercel@56.1.0
+
+      - name: Deploy to production
+        id: deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          vercel deploy --prod --yes --token "$VERCEL_TOKEN" \
+            --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --meta source=github-actions \
+            > deploy-output.txt
+          url=$(grep -Eo 'https://[A-Za-z0-9.-]+\.vercel\.app' deploy-output.txt | tail -1)
+          if [ -z "$url" ]; then echo "::error::Could not read the deployment URL"; cat deploy-output.txt; exit 1; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployment URL: $url"
+
+      - name: Verify deployment is READY
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          DEPLOY_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          vercel inspect "$DEPLOY_URL" --token "$VERCEL_TOKEN" > inspect.txt 2>&1 || { cat inspect.txt; exit 1; }
+          if grep -Eiq 'status[^A-Za-z]+.*Ready' inspect.txt; then
+            echo "Vercel deployment is READY"
+          else
+            echo "::error::Deployment is not READY"; cat inspect.txt; exit 1
+          fi
+
+      - name: Verify production site
+        run: |
+          code=$(curl -s -o index.html -w '%{http_code}' --max-time 20 "$PRODUCTION_URL/")
+          [ "$code" = "200" ] || { echo "::error::$PRODUCTION_URL returned HTTP $code"; exit 1; }
+          js=$(grep -Eo '/assets/index-[A-Za-z0-9_-]+\.js' index.html | head -1)
+          [ -n "$js" ] || { echo "::error::No JS bundle referenced by index.html"; exit 1; }
+          curl -s --max-time 30 "$PRODUCTION_URL$js" -o bundle.js
+          if grep -q "$EXPECTED_API_HOST" bundle.js; then
+            echo "Production site: HTTP 200, bundle points at $EXPECTED_API_HOST"
+          else
+            echo "::error::Production bundle does not reference $EXPECTED_API_HOST (VITE_API_URL missing?)"; exit 1
+          fi
+          for path in /buyer/login /seller/login /buyer/marketplace; do
+            c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$PRODUCTION_URL$path")
+            echo "$path → HTTP $c"; [ "$c" = "200" ] || exit 1
+          done
