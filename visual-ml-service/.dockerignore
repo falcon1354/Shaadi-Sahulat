@@ -2,4 +2,16 @@
 __pycache__
 *.pyc
 .env
-uploads/tryon
+.env.*
+
+# Image files are NOT baked into the container:
+# - existing product images are served by the frontend host (VISUAL_ML_PUBLIC_URL),
+#   and visual search uses the embeddings stored in MongoDB, not these files;
+# - uploads/ also holds scraped third-party images (sc_*/th_*) and try-on outputs
+#   that must never be served from the public /images/ route.
+# New seller uploads are written at runtime (use Cloudinary or a volume to keep them).
+uploads/
+catalog/
+training_data/
+training_data.zip
+*.ipynb

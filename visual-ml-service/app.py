@@ -77,13 +77,15 @@ except ImportError:
     def print_dataset_report(*_a, **_k):
         pass
 
-from internal_auth import install_internal_guard, frontend_origins, debug_enabled
+from internal_auth import install_internal_guard, install_error_redaction, frontend_origins, debug_enabled
 
 app = Flask(__name__)
 # Browser access is limited to the configured frontend; everything except /images
 # and /health additionally requires the Node backend's X-Internal-Secret.
 CORS(app, origins=frontend_origins())
 install_internal_guard(app)
+# 5xx bodies: exception text goes to the server log, clients get a generic message.
+install_error_redaction(app)
 
 # Register blueprints
 app.register_blueprint(seller_bp)

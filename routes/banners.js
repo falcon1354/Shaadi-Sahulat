@@ -18,7 +18,7 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ok = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(file.mimetype);
-    cb(ok ? null : new Error('Invalid file type. Use JPG/PNG/WebP/GIF.'), ok);
+    cb(ok ? null : Object.assign(new Error('Invalid file type. Use JPG/PNG/WebP/GIF.'), { status: 400 }), ok);
   },
 });
 

@@ -246,14 +246,8 @@ app.get("/", (req, res) => {
 });
 
 // ── Error handling ─────────────────────────────────────────────────────────
-app.use((err, req, res, _next) => {
-  console.error("[Server Error]", err.stack);
-  res.status(500).json({
-    success: false,
-    error: "Internal server error",
-    message: process.env.NODE_ENV === "development" ? err.message : undefined,
-  });
-});
+// Upload validation errors → 400/413; everything else → 500 (see lib/errorHandler.js).
+app.use(require("./lib/errorHandler").errorHandler);
 
 // ── Start server ───────────────────────────────────────────────────────────
 const start = async () => {

@@ -23,7 +23,7 @@ const upload = multer({
     if (allowed.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error(`Invalid file type: ${file.mimetype}. Only JPG, PNG, WebP allowed.`), false);
+      cb(Object.assign(new Error(`Invalid file type: ${file.mimetype}. Only JPG, PNG, WebP allowed.`), { status: 400 }), false);
     }
   },
 });

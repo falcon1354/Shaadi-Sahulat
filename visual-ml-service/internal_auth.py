@@ -49,6 +49,40 @@ def install_internal_guard(app) -> None:
         return None
 
 
+GENERIC_5XX_MESSAGE = "Internal error in the ML service."
+_SAFE_5XX_TEXT = {"Forbidden"}  # already generic (fail-closed guard)
+
+
+def install_error_redaction(app) -> None:
+    """
+    5xx JSON responses must not carry exception text to clients: messages such as
+    str(exc) can contain internal hosts (e.g. mongodb.railway.internal:27017),
+    file paths or library internals, and the Node API forwards these bodies to the
+    browser. The real text is printed to the server log; the client gets a generic
+    message. 4xx responses (validation messages users need) are left unchanged.
+    """
+    import json as _json
+
+    @app.after_request
+    def _redact_5xx(response):
+        if response.status_code < 500 or not response.is_json:
+            return response
+        data = response.get_json(silent=True)
+        if not isinstance(data, dict):
+            return response
+        changed = False
+        for key in ("error", "reason", "message"):
+            value = data.get(key)
+            if isinstance(value, str) and value not in _SAFE_5XX_TEXT and value != GENERIC_5XX_MESSAGE:
+                print(f"[error] {request.method} {request.path} -> {response.status_code} {key}: {value}", flush=True)
+                data[key] = GENERIC_5XX_MESSAGE
+                changed = True
+        if changed:
+            data.pop("suggestion", None)  # developer hints (start commands, ports) are not for clients
+            response.set_data(_json.dumps(data))
+        return response
+
+
 def frontend_origins() -> list[str]:
     origin = os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000").rstrip("/")
     return [origin]
