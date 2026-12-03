@@ -25,16 +25,6 @@ const { refundTransaction } = require("../lib/polar/refund");
 const { handlePolarEvent } = require("../lib/polar/events");
 const { verifyPolarWebhook } = require("../lib/polar/webhook");
 
-function polarCustomerEmail(email) {
-  const value = String(email || "").trim().toLowerCase();
-  const domain = value.split("@")[1] || "";
-  // Polar refuses domains that cannot receive mail, including example.com.
-  if (!value.includes("@") || domain === "example.com" || domain === "example.org" || domain === "example.net" || domain.endsWith(".example")) {
-    return undefined;
-  }
-  return value;
-}
-
 function clientIp(req) {
   const forwarded = req.headers["x-forwarded-for"];
   const raw = (typeof forwarded === "string" ? forwarded.split(",")[0] : req.ip || "")
@@ -109,38 +99,31 @@ router.post("/checkout", requireBuyer, async (req, res) => {
     });
 
     const ip = clientIp(req);
-    const checkoutPayload = (email) => ({
-      products: [cfg.productId],
-      prices: {
-        [cfg.productId]: [{
-          amount_type: "fixed",
-          price_amount: quote.charge_amount_minor,
-          price_currency: "pkr",
-        }],
-      },
-      currency: "pkr",
-      allow_discount_codes: false,
-      allow_trial: false,
-      external_customer_id: req.user.id,
-      ...(email ? { customer_email: email } : {}),
-      customer_name: quote.buyer.name || undefined,
-      ...(ip ? { customer_ip_address: ip } : {}),
-      success_url: `${cfg.frontendOrigin}/buyer/payments/return?checkout_id={CHECKOUT_ID}`,
-      return_url: `${cfg.frontendOrigin}/buyer/checkout`,
-      metadata: {
-        transaction_id: transactionId,
-        buyer_id: req.user.id,
-      },
-    });
+    // Leave the email blank. Polar asks for it on its own payment page, so a
+    // demo address such as aisha@example.com is not rejected before that page opens.
     let checkout;
     try {
-      try {
-        checkout = await createCheckout(checkoutPayload(polarCustomerEmail(quote.buyer.email)));
-      } catch (emailErr) {
-        const rejected = /not a valid email address|does not accept email/i.test(emailErr.message || "");
-        if (!rejected) throw emailErr;
-        checkout = await createCheckout(checkoutPayload(undefined));
-      }
+      checkout = await createCheckout({
+        products: [cfg.productId],
+        prices: {
+          [cfg.productId]: [{
+            amount_type: "fixed",
+            price_amount: quote.charge_amount_minor,
+            price_currency: "pkr",
+          }],
+        },
+        currency: "pkr",
+        allow_discount_codes: false,
+        allow_trial: false,
+        customer_name: quote.buyer.name || undefined,
+        ...(ip ? { customer_ip_address: ip } : {}),
+        success_url: `${cfg.frontendOrigin}/buyer/payments/return?checkout_id={CHECKOUT_ID}`,
+        return_url: `${cfg.frontendOrigin}/buyer/checkout`,
+        metadata: {
+          transaction_id: transactionId,
+          buyer_id: req.user.id,
+        },
+      });
     } catch (err) {
       tx.status = "failed";
       tx.failure_reason = err.message || "Polar checkout was not created";
