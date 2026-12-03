@@ -132,7 +132,8 @@ class VisualPredictor:
             return {
                 "status": "error",
                 "stage":  "image_loading",
-                "reason": f"Cannot open image: {exc}",
+                # exc text (e.g. "<_io.BytesIO object at 0x…>") is not useful to users.
+                "reason": "Cannot open image. The file is not a valid JPG, PNG or WebP image.",
                 "suggestion": "Upload a valid JPG or PNG file.",
             }
 
