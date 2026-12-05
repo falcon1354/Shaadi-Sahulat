@@ -99,6 +99,8 @@ router.post("/checkout", requireBuyer, async (req, res) => {
     });
 
     const ip = clientIp(req);
+    // Leave the email blank. Polar asks for it on its own payment page, so a
+    // demo address such as aisha@example.com is not rejected before that page opens.
     let checkout;
     try {
       checkout = await createCheckout({
@@ -113,8 +115,6 @@ router.post("/checkout", requireBuyer, async (req, res) => {
         currency: "pkr",
         allow_discount_codes: false,
         allow_trial: false,
-        external_customer_id: req.user.id,
-        customer_email: quote.buyer.email || undefined,
         customer_name: quote.buyer.name || undefined,
         ...(ip ? { customer_ip_address: ip } : {}),
         success_url: `${cfg.frontendOrigin}/buyer/payments/return?checkout_id={CHECKOUT_ID}`,
