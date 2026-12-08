@@ -3,6 +3,10 @@
  * =========================================
  * HTTP client that forwards requests from Node.js to the Python Flask
  * seller endpoints.  Handles JSON calls and multipart image uploads.
+ *
+ * When visual-ml-service is not deployed (VISUAL_ML_URL unset), the seller dashboard reads and
+ * edits (profile, own product list, product read/update/delete) are served from MongoDB by
+ * lib/sellerCatalog.js with the same result shapes. Uploads still require the Flask service.
  */
 
 const axios    = require("axios");
@@ -10,6 +14,7 @@ const FormData = require("form-data");
 
 const ML_URL  = process.env.VISUAL_ML_URL || "http://localhost:5002";
 const TIMEOUT = 60000; // 60 s — image embedding can take a moment
+const sellerCatalog = require("../lib/sellerCatalog");
 
 // ── Seller account creation (Node /api/auth/seller/register is the only entry point) ──
 
@@ -32,11 +37,13 @@ async function createSellerInternal({ name, email, phone, city, seller_type, pas
 }
 
 async function getSellerProfile(sellerId) {
+  if (sellerCatalog.useLocalSellerCatalog()) return sellerCatalog.getSellerProfile(sellerId);
   const res = await axios.get(`${ML_URL}/seller/profile/${sellerId}`, { timeout: TIMEOUT });
   return res.data;
 }
 
 async function getSellerByEmail(email) {
+  if (sellerCatalog.useLocalSellerCatalog()) return sellerCatalog.getSellerByEmail(email);
   const res = await axios.get(`${ML_URL}/seller/by-email`, {
     params: { email },
     timeout: TIMEOUT,
@@ -103,6 +110,7 @@ async function uploadProduct(fields, files) {
 // ── Product list / detail ──────────────────────────────────────────────────
 
 async function listProducts({ sellerId, category, status, page, limit }) {
+  if (sellerCatalog.useLocalSellerCatalog()) return sellerCatalog.listProducts({ sellerId, category, status, page, limit });
   const res = await axios.get(`${ML_URL}/seller/products`, {
     params: { seller_id: sellerId, category, status, page, limit },
     timeout: TIMEOUT,
@@ -111,11 +119,13 @@ async function listProducts({ sellerId, category, status, page, limit }) {
 }
 
 async function getProduct(productId) {
+  if (sellerCatalog.useLocalSellerCatalog()) return sellerCatalog.getProduct(productId);
   const res = await axios.get(`${ML_URL}/seller/product/${productId}`, { timeout: TIMEOUT });
   return res.data;
 }
 
 async function updateProduct(productId, updates) {
+  if (sellerCatalog.useLocalSellerCatalog()) return sellerCatalog.updateProduct(productId, updates);
   const res = await axios.put(`${ML_URL}/seller/product/${productId}`, updates, {
     timeout: TIMEOUT,
   });
@@ -123,6 +133,7 @@ async function updateProduct(productId, updates) {
 }
 
 async function deleteProduct(productId) {
+  if (sellerCatalog.useLocalSellerCatalog()) return sellerCatalog.deleteProduct(productId);
   const res = await axios.delete(`${ML_URL}/seller/product/${productId}`, { timeout: TIMEOUT });
   return res.data;
 }
