@@ -908,7 +908,7 @@ def scrape_all(wedding_only: bool = False) -> None:
             by_cat[fb["major"]] = by_cat.get(fb["major"], 0) + 1
 
     log("\nRebuilding market price stats…")
-    stats = rebuild_price_stats(db)
+    stats = rebuild_price_stats(db, write_db=True)  # manual tool: keeps its original behaviour
     try:
         from embedding_index import invalidate_cache
         invalidate_cache()

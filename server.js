@@ -111,22 +111,30 @@ app.use((req, res, next) => {
 // under Uploads/ is reachable (no traversal into BNPL/Dispute/Order, whatever the case).
 // Private files (CNIC / utility bills, dispute evidence, order attachments) are served
 // ONLY via short-lived signed links: GET /api/files/private (lib/privateFiles.js).
+// Files live under the storage root (Railway Volume in production, see lib/storage.js);
+// files bundled with the code are the read-only fallback.
+const { READ_BASES: UPLOAD_READ_BASES } = require("./lib/storage");
 const PUBLIC_UPLOAD_DIRS = ["Banners", "Categories", "CategoryPlaceholders", "Reviews"];
 for (const dir of PUBLIC_UPLOAD_DIRS) {
-  app.use(
-    `/uploads/${dir}`,
-    express.static(path.join(__dirname, "uploads", dir), {
-      fallthrough: false,
-      dotfiles: "deny",
-      index: false,
-      setHeaders: (res) => res.setHeader("X-Content-Type-Options", "nosniff"),
-    })
-  );
+  for (const base of UPLOAD_READ_BASES) {
+    app.use(
+      `/uploads/${dir}`,
+      express.static(path.join(base, dir), {
+        fallthrough: true,
+        dotfiles: "deny",
+        index: false,
+        setHeaders: (res) => res.setHeader("X-Content-Type-Options", "nosniff"),
+      })
+    );
+  }
 }
 app.use("/uploads", (req, res) => res.status(404).json({ success: false, error: "Not found" }));
 // Static errors (missing file, "..", malformed path) → plain 403/404, never a 500 with a stack trace.
 app.use("/uploads", (err, req, res, _next) =>
   res.status(err.status === 403 ? 403 : 404).json({ success: false, error: err.status === 403 ? "Forbidden" : "Not found" }));
+
+// PUBLIC seller product images (stored on visual-ml-service's volume; see lib/productImages.js).
+app.get(/^\/images\/(.+)$/, require("./lib/productImages").productImageHandler);
 
 // ── Routes ─────────────────────────────────────────────────────────────────
 app.use("/api/auth",          authRoutes);
@@ -246,14 +254,8 @@ app.get("/", (req, res) => {
 });
 
 // ── Error handling ─────────────────────────────────────────────────────────
-app.use((err, req, res, _next) => {
-  console.error("[Server Error]", err.stack);
-  res.status(500).json({
-    success: false,
-    error: "Internal server error",
-    message: process.env.NODE_ENV === "development" ? err.message : undefined,
-  });
-});
+// Upload validation errors → 400/413; everything else → 500 (see lib/errorHandler.js).
+app.use(require("./lib/errorHandler").errorHandler);
 
 // ── Start server ───────────────────────────────────────────────────────────
 const start = async () => {
@@ -291,6 +293,10 @@ const start = async () => {
       console.log(`[Server] BNPL banks          : HBL, MCB  (seed: node seeds/seedBnplBanks.js)`);
       console.log(`[Server] Bank officer login  : ${process.env.BANK_OFFICER_EMAIL && process.env.BANK_OFFICER_PASSWORD_HASH ? "configured (BANK_OFFICER_*)" : "NOT configured (set BANK_OFFICER_EMAIL + BANK_OFFICER_PASSWORD_HASH)"}`);
       console.log(`[Server] Public uploads      : /uploads/{${PUBLIC_UPLOAD_DIRS.join(",")}} · private files via signed /api/files links`);
+      const st = require("./lib/storage").storageInfo();
+      const stLine = `${st.root} (from ${st.source}; ${st.persistent ? "persistent" : "NOT persistent"}, ${st.writable ? "writable" : "NOT writable"})`;
+      if (!st.uploadsAllowed) console.error(`[Server] File storage        : ${stLine} — uploads will be refused. Attach a Railway Volume and set UPLOAD_ROOT.`);
+      else console.log(`[Server] File storage        : ${stLine}`);
     });
   } catch (error) {
     console.error("[Server] Failed to start:", error.message);

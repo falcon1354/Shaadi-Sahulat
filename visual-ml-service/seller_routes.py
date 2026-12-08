@@ -43,7 +43,10 @@ from mongo_seller import (
     get_product, list_products, get_public_products, update_product, delete_product,
     ensure_seller_indexes,
 )
-from filename_utils import generate_image_record, save_image_bytes, delete_image_file
+from filename_utils import (
+    generate_image_record, save_image_bytes, delete_image_file,
+    validate_image_bytes, persisted_record, ensure_storage_available, StorageError,
+)
 from description_generator import generate_description
 from tfidf_engine import description_to_tfidf_dict
 
@@ -63,12 +66,29 @@ _ALLOWED_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
 
 # ── Startup ────────────────────────────────────────────────────────────────
 
+_INDEX_RETRY_SECONDS = 60
+
+
 @seller_bp.before_app_request
 def _setup_indexes():
-    """Ensure MongoDB indexes exist on first request (idempotent)."""
-    if not getattr(current_app, "_seller_indexes_done", False):
+    """
+    Ensure MongoDB indexes exist on first request (idempotent).
+    A failure (database briefly unreachable, conflicting data) is logged and retried at most
+    once a minute; it never fails the request itself, so /health and every other route keep
+    answering and Railway does not restart the service in a loop.
+    """
+    if getattr(current_app, "_seller_indexes_done", False):
+        return
+    import time
+    now = time.monotonic()
+    if now - getattr(current_app, "_seller_indexes_tried_at", -_INDEX_RETRY_SECONDS) < _INDEX_RETRY_SECONDS:
+        return
+    current_app._seller_indexes_tried_at = now
+    try:
         ensure_seller_indexes()
         current_app._seller_indexes_done = True
+    except Exception as exc:  # noqa: BLE001 — logged, retried later
+        print(f"[seller] index setup failed, will retry: {type(exc).__name__}", flush=True)
 
 
 # ── Seller Registration / Auth ─────────────────────────────────────────────
@@ -327,6 +347,26 @@ def upload_product():
                 "error": f"Unsupported type {f.content_type!r}. Use JPG/PNG/WebP.",
             }), 400
 
+    # Read and validate every image BEFORE anything is stored: real content
+    # (not the declared type) and size. Nothing is created if one is invalid.
+    image_payloads = []
+    for idx, f in enumerate(image_files):
+        data = f.read()
+        if len(data) > MAX_UPLOAD_SIZE_MB * 1024 * 1024:
+            return jsonify({"success": False, "code": "FILE_TOO_LARGE",
+                            "error": f"Image {idx + 1} is larger than {MAX_UPLOAD_SIZE_MB} MB."}), 413
+        try:
+            validate_image_bytes(data)
+        except ValueError as exc:
+            return jsonify({"success": False, "code": "INVALID_IMAGE",
+                            "error": f"Image {idx + 1}: {exc}"}), 400
+        image_payloads.append((f.filename or f"image_{idx}.jpg", data))
+
+    try:
+        ensure_storage_available()
+    except StorageError as exc:
+        return jsonify({"success": False, "code": exc.code, "error": str(exc)}), exc.status
+
     # ── Create product shell ───────────────────────────────────────────────
     product = create_product(
         seller_id=seller_id,
@@ -367,13 +407,9 @@ def upload_product():
     try:
         model = _get_model() if needs_embedding else None
 
-        for idx, img_file in enumerate(image_files):
-            image_bytes = img_file.read()
-            if len(image_bytes) > MAX_UPLOAD_SIZE_MB * 1024 * 1024:
-                continue
-
+        for idx, (original_name, image_bytes) in enumerate(image_payloads):
             rec = generate_image_record(
-                original_name=img_file.filename or f"image_{idx}.jpg",
+                original_name=original_name,
                 category=storage_category,
                 product_id=product_id,
                 is_primary=(idx == 0),
@@ -407,7 +443,7 @@ def upload_product():
 
         # Non-dress products go to "available" immediately (no embedding needed)
         update_product_embeddings(
-            product_id, image_records, image_embeddings, tfidf_vec, desc_data
+            product_id, [persisted_record(r) for r in image_records], image_embeddings, tfidf_vec, desc_data
         )
 
         # Thrift listings go live immediately (no admin approval gate)
@@ -433,8 +469,16 @@ def upload_product():
             pass
 
     except Exception as exc:
+        # Roll back everything this request created: stored files and the
+        # product record itself (no image-less products left behind).
         for rec in image_records:
             delete_image_file(rec)
+        try:
+            delete_product(product_id)
+        except Exception:
+            pass
+        if isinstance(exc, StorageError):
+            return jsonify({"success": False, "code": exc.code, "error": str(exc)}), exc.status
         return jsonify({"success": False, "error": str(exc)}), 500
 
     return jsonify({

@@ -41,8 +41,7 @@ MAX_INCOME_RATIO = 0.40
 MAX_SAVINGS_RATIO = 0.80
 NUM_RECORDS = 150
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-CSV_PATH = os.path.join(DATA_DIR, "user_profiles_synthetic.csv")
+from storage_paths import DATA_DIR, CSV_PATH  # persistent storage (Railway Volume) — see storage_paths.py
 
 
 def generate_priority():
@@ -211,20 +210,27 @@ def append_user_to_dataset(user_data: dict, path: str = CSV_PATH):
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
 
-    # Determine next user_id
+    # Determine next user_id (rows without a valid USR-<n> id are skipped, not fatal)
     existing = load_dataset(path) if os.path.exists(path) else []
-    if existing:
-        last_id = max(int(r["user_id"].split("-")[1]) for r in existing)
-        new_id = f"USR-{last_id + 1:03d}"
-    else:
-        new_id = "USR-001"
+    ids = []
+    for r in existing:
+        parts = str(r.get("user_id") or "").split("-")
+        if len(parts) == 2 and parts[0] == "USR" and parts[1].isdigit():
+            ids.append(int(parts[1]))
+    new_id = f"USR-{max(ids) + 1:03d}" if ids else "USR-001"
 
     user_data["user_id"] = new_id
-    fieldnames = list(user_data.keys())
 
-    file_exists = os.path.exists(path)
+    # Write in the file's own column order so appended rows stay aligned with the header.
+    file_exists = os.path.exists(path) and os.path.getsize(path) > 0
+    if file_exists:
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            fieldnames = next(csv.reader(f), None) or list(user_data.keys())
+    else:
+        fieldnames = ["user_id"] + [k for k in user_data if k != "user_id"]
+
     with open(path, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore", restval="")
         if not file_exists:
             writer.writeheader()
         writer.writerow(user_data)

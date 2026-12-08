@@ -245,7 +245,7 @@ router.post("/ai/generate-reviews", authenticate, limits.aiGenerate, async (req,
 
 // ── Preview / convert review text → voice (4 agents, same as tone-voice) ─────
 // Body: { text, rating, agent, buyer_id?, product_id?, order_id?, persist? }
-// Returns audio as base64 data URL for immediate playback; optionally uploads to Cloudinary.
+// Returns audio as base64 data URL for immediate playback; optionally saves it to the API storage root.
 router.post("/preview-voice", requireBuyer, limits.reviewVoice, async (req, res) => {
   try {
     if (!isReviewTtsEnabled()) {

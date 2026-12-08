@@ -176,7 +176,7 @@ def _materialize_product_image(doc: dict, model=None) -> tuple[Optional[str], li
             is_primary=True,
         )
         save_image_bytes(rec, raw)
-        # Keep Cloudinary/remote URL as public image_url if it was HTTPS
+        # Keep a remote https URL as the public image_url if one was given
         if url.startswith("https://"):
             rec["image_url"] = url
             rec["source_url"] = url

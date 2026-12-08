@@ -532,7 +532,7 @@ test("SELLER data: product list scoped to JWT seller; public endpoints stay publ
 });
 
 test("SELLER offers: create uses JWT seller; list scoped; admin sees all", async () => {
-  const r = await call("POST", "/api/banners/seller-offer", { token: T.sellerA(), body: { seller_id: "sel_B", seller_name: "Fake", title: "Sale", image_url: "http://x/i.png" } });
+  const r = await call("POST", "/api/banners/seller-offer", { token: T.sellerA(), body: { seller_id: "sel_B", seller_name: "Fake", title: "Sale", image_url: "https://x/i.png" } });
   assert.equal(r.status, 200, JSON.stringify(r.body)); // existing handler returns 200
   const created = stores.Banner.at(-1);
   assert.equal(created.seller_id, "sel_A");

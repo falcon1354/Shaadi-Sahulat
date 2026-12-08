@@ -366,7 +366,7 @@ def scrape_thrift(wedding_only: bool = False, reset: bool = True) -> None:
             by_cat[src["major"]] = by_cat.get(src["major"], 0) + 1
 
     log("\nRebuilding new-catalog price stats (thrift excluded)...")
-    rebuild_price_stats(db)
+    rebuild_price_stats(db, write_db=True)  # manual tool: keeps its original behaviour
     try:
         from embedding_index import invalidate_cache
         invalidate_cache()

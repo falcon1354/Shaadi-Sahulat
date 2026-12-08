@@ -15,6 +15,11 @@ const ML_SERVICE_URL  = process.env.VISUAL_ML_URL || "http://localhost:5002";
 // *.railway.internal address the browser cannot reach, so set VISUAL_ML_PUBLIC_URL.
 const ML_PUBLIC_URL   = (process.env.VISUAL_ML_PUBLIC_URL || ML_SERVICE_URL).replace(/\/$/, "");
 const REQUEST_TIMEOUT = 30000;
+// axios/Node network error codes meaning "the ML service cannot be reached".
+const SERVICE_DOWN_CODES = new Set([
+  "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EHOSTUNREACH",
+  "ENETUNREACH", "ETIMEDOUT", "ECONNABORTED", "ERR_CANCELED",
+]);
 
 /**
  * Send image to Python ML service for recommendation
@@ -48,12 +53,14 @@ async function getRecommendation(imageBuffer, originalname, mimetype, preferredC
 
     return response.data;
   } catch (error) {
-    if (error.code === "ECONNREFUSED") {
-      console.error("[VisualClient] ML service unavailable at", ML_SERVICE_URL);
+    // Service down, unreachable (e.g. private-network DNS not resolving) or too slow:
+    // report it as unavailable (controller → 503) and never reveal the internal URL.
+    if (SERVICE_DOWN_CODES.has(error.code) || /timeout/i.test(String(error.message || ""))) {
+      console.error("[VisualClient] ML service unavailable:", error.code || error.message);
       return {
         status: "error",
-        reason: "Visual recommendation service is not running. Please start the Python ML service on port 5002.",
-        service_url: ML_SERVICE_URL,
+        stage: "service",
+        reason: "Visual search is temporarily unavailable. Please try again in a few minutes.",
       };
     }
     if (error.response) {

@@ -1,27 +1,68 @@
 """
 ShaadiSahulat - UUID-based Filename Utilities
 =============================================
-Single source of truth for seller image filenames.
-When Cloudinary is configured, files are uploaded under
-shaadisahulat/products/{category}/{product_id}/ and image_url
-becomes the Cloudinary HTTPS URL. A local copy is still written
-under uploads/ so embedding extraction can read the file.
+Single source of truth for seller image filenames and their storage.
+
+Images are written under config.UPLOADS_DIR:
+  - production: a Railway Volume (VISUAL_ML_DATA_ROOT or RAILWAY_VOLUME_MOUNT_PATH),
+    so they survive restarts and redeploys;
+  - local development: visual-ml-service/uploads (unchanged).
+They are served by this service's /images/<relative_path> route (and publicly
+through the API's /images proxy). MongoDB stores only RELATIVE references
+(relative_path, image_url "/images/…"), never absolute server paths.
+
+With STORAGE_REQUIRE_PERSISTENT=true and no persistent root configured,
+uploads fail with StorageError(503) instead of using temporary container disk.
 """
 
+import io
 import os
 import uuid
 from datetime import datetime
 
-from config import UPLOADS_DIR
+from PIL import Image
 
-try:
-    from cloudinary_storage import is_configured as cloudinary_ready, upload_bytes as cloudinary_upload
-except Exception:
-    def cloudinary_ready():
-        return False
+from config import UPLOADS_DIR, DATA_ROOT_PERSISTENT
 
-    def cloudinary_upload(*_a, **_k):
-        raise RuntimeError("cloudinary_storage unavailable")
+
+class StorageError(Exception):
+    """Client-safe storage failure with an HTTP status."""
+
+    def __init__(self, message: str, status: int = 500, code: str = "STORAGE_ERROR"):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+ALLOWED_IMAGE_FORMATS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
+
+
+def requires_persistent() -> bool:
+    return (os.environ.get("STORAGE_REQUIRE_PERSISTENT") or "").strip().lower() == "true"
+
+
+def ensure_storage_available() -> None:
+    """Raise StorageError(503) when persistent storage is required but not configured."""
+    if requires_persistent() and not DATA_ROOT_PERSISTENT:
+        raise StorageError("File storage is not configured.", 503, "STORAGE_NOT_CONFIGURED")
+
+
+def validate_image_bytes(data: bytes) -> str:
+    """
+    Check the real file content (not the browser-declared type).
+    Returns the extension for the detected format; raises ValueError otherwise.
+    """
+    if not data:
+        raise ValueError("The uploaded file is empty.")
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            fmt = (im.format or "").upper()
+            im.verify()
+    except Exception:
+        raise ValueError("The file is not a valid JPG, PNG or WebP image.") from None
+    if fmt not in ALLOWED_IMAGE_FORMATS:
+        raise ValueError("The file is not a valid JPG, PNG or WebP image.")
+    return ALLOWED_IMAGE_FORMATS[fmt]
 
 
 def generate_image_record(
@@ -36,6 +77,7 @@ def generate_image_record(
     Returns dict with keys:
         image_id, original_name, stored_filename, relative_path, abs_path,
         image_url, is_primary, uploaded_at
+    (abs_path is for this request only — use persisted_record() before saving to MongoDB.)
     """
     image_id  = str(uuid.uuid4())
     ext       = _safe_ext(original_name)
@@ -62,34 +104,44 @@ def generate_image_record(
 
 
 def save_image_bytes(record: dict, image_bytes: bytes) -> None:
-    """Write image bytes locally, then mirror to Cloudinary when configured."""
-    with open(record["abs_path"], "wb") as fh:
-        fh.write(image_bytes)
+    """Write image bytes under UPLOADS_DIR (temp name + rename, so no half-written files)."""
+    ensure_storage_available()
+    tmp = f"{record['abs_path']}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(image_bytes)
+        os.replace(tmp, record["abs_path"])
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
-    if not cloudinary_ready():
-        return
 
-    folder = f"products/{record['relative_path'].rsplit('/', 1)[0]}"
-    public_id = os.path.splitext(record["stored_filename"])[0]
-    result = cloudinary_upload(
-        image_bytes,
-        folder=folder,
-        public_id=public_id,
-        filename=record.get("original_name") or record["stored_filename"],
-        resource_type="image",
-    )
-    record["image_url"] = result.get("secure_url") or record["image_url"]
-    record["cloudinary_public_id"] = result.get("public_id", "")
+def persisted_record(record: dict) -> dict:
+    """Copy of an image record for MongoDB: never store server file-system paths."""
+    return {k: v for k, v in record.items() if k != "abs_path"}
 
 
 def delete_image_file(record: dict) -> bool:
-    """Delete the local image file. Returns True if deleted, False if not found."""
-    path = record.get("abs_path") or os.path.join(
-        UPLOADS_DIR, record.get("relative_path", "")
-    )
-    if path and os.path.exists(path):
-        os.remove(path)
-        return True
+    """
+    Delete a stored image. Returns True if a file was removed.
+    Only files inside UPLOADS_DIR are ever removed (old records may carry an
+    abs_path from another machine; the relative_path is tried next). Files
+    bundled with the code are never deleted.
+    """
+    base = os.path.realpath(UPLOADS_DIR)
+    candidates = [record.get("abs_path")]
+    if record.get("relative_path"):
+        candidates.append(os.path.join(UPLOADS_DIR, record["relative_path"]))
+    for path in candidates:
+        if not path:
+            continue
+        real = os.path.realpath(path)
+        if real.startswith(base + os.sep) and os.path.isfile(real):
+            os.remove(real)
+            return True
     return False
 
 

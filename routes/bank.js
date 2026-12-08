@@ -326,7 +326,7 @@ router.get(
       }
       if (!filePath) return res.status(404).json({ success: false, error: "Document not found" });
 
-      // Streamed through Node: the storage location (disk path / Cloudinary URL) is never revealed.
+      // Streamed through Node: the storage location (path in the storage root) is never revealed.
       return await sendPrivateFile(res, filePath);
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
