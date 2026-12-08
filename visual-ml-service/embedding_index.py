@@ -417,6 +417,9 @@ def hybrid_search(
             continue
 
         p_np   = np.array(emb, dtype=float)
+        if p_np.shape != q_np.shape:
+            # Stored by a different model/backbone (e.g. legacy 128-dim vectors): skip, never crash the search.
+            continue
         p_norm = p_np / (np.linalg.norm(p_np) + 1e-8)
 
         img_sim      = float(np.clip(np.dot(q_norm, p_norm), 0.0, 1.0))

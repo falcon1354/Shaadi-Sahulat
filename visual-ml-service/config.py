@@ -262,10 +262,49 @@ PRODUCTS_COLLECTION      = "seller_products"
 BASE_DIR          = os.path.dirname(os.path.abspath(__file__))
 TRAINING_DATA_DIR = os.path.join(BASE_DIR, "training_data")   # CNN training only
 CATALOG_DIR       = os.path.join(BASE_DIR, "catalog")         # legacy seed data
-UPLOADS_DIR       = os.path.join(BASE_DIR, "uploads")         # seller-uploaded product images
 MODEL_DIR         = os.path.join(BASE_DIR, "models")
-DATA_DIR          = os.path.join(BASE_DIR, "data")
+DATA_DIR          = os.path.join(BASE_DIR, "data")             # bundled data (read-only in production)
 DESCRIPTIONS_FILE = os.path.join(BASE_DIR, "descriptions.json")
+
+
+# ── Persistent storage (Railway Volume) ────────────────────────────────────
+# Files written at runtime live under DATA_ROOT:
+#   1. VISUAL_ML_DATA_ROOT         explicit path, e.g. /data
+#   2. RAILWAY_VOLUME_MOUNT_PATH   set by Railway when a volume is attached
+#   3. this folder                 local development (unchanged paths)
+# STORAGE_REQUIRE_PERSISTENT=true refuses uploads (503) when neither 1 nor 2 is set.
+def _resolve_data_root():
+    explicit = (os.environ.get("VISUAL_ML_DATA_ROOT") or "").strip()
+    if explicit:
+        return os.path.abspath(explicit), "VISUAL_ML_DATA_ROOT", True
+    volume = (os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or "").strip()
+    if volume:
+        return os.path.abspath(volume), "RAILWAY_VOLUME_MOUNT_PATH", True
+    return BASE_DIR, "project", False
+
+
+DATA_ROOT, DATA_ROOT_SOURCE, DATA_ROOT_PERSISTENT = _resolve_data_root()
+UPLOADS_DIR         = os.path.join(DATA_ROOT, "uploads")       # seller-uploaded product images
+BUNDLED_UPLOADS_DIR = os.path.join(BASE_DIR, "uploads")        # read-only fallback (files shipped with the code)
+DOWRY_PROFILES_DIR  = os.path.join(DATA_ROOT, "training", "dowry_profiles")
+WRITABLE_DATA_DIR   = os.path.join(DATA_ROOT, "data")          # runtime data (e.g. market_prices.json)
+
+
+def storage_info() -> dict:
+    """Startup report: where files are written and whether that survives redeploys."""
+    info = {"root": DATA_ROOT, "source": DATA_ROOT_SOURCE, "persistent": DATA_ROOT_PERSISTENT, "writable": False}
+    try:
+        os.makedirs(UPLOADS_DIR, exist_ok=True)
+        probe = os.path.join(UPLOADS_DIR, f".write-test-{os.getpid()}")
+        with open(probe, "w") as fh:
+            fh.write("ok")
+        os.remove(probe)
+        info["writable"] = True
+    except OSError as exc:
+        info["error"] = exc.__class__.__name__
+    require = (os.environ.get("STORAGE_REQUIRE_PERSISTENT") or "").strip().lower() == "true"
+    info["uploads_allowed"] = info["writable"] and (DATA_ROOT_PERSISTENT or not require)
+    return info
 
 # Model file names vary by backbone
 _MODEL_FILENAME = (

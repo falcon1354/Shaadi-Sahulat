@@ -21,7 +21,6 @@ Object.assign(process.env, {
   AUTH_LEGACY_HEADERS: "true", // must have NO effect any more (Phase 2I)
   MONGODB_URI: "mongodb://127.0.0.1:1/none",
   ML_SERVICE_URL: "http://127.0.0.1:1",
-  CLOUDINARY_CLOUD_NAME: "", CLOUDINARY_API_KEY: "", CLOUDINARY_API_SECRET: "",
   GROQ_API_KEY: "", KLING_API_KEY: "", FAL_KEY: "", TRYON_PROVIDER: "local",
   TONE_VOICE_URL: "http://127.0.0.1:1", REVIEW_TTS_ENABLED: "false",
   BNPL_CRYPTO_KEY: "0".repeat(64),
@@ -212,7 +211,7 @@ function seed() {
     muted_roles: [], seller_response_deadline: new Date(Date.now() + 86400000),
     evidence: [
       { file_path: REL.evidence, original_name: "photo.png", uploaded_by: "buyer" },
-      { file_path: "https://res.cloudinary.com/demo/image/upload/v1/shaadisahulat/Dispute/DSP-A/x_abc.png", original_name: "cloud.png", uploaded_by: "buyer" },
+      { file_path: "https://files.example.com/Dispute/DSP-A/x_abc.png", original_name: "external.png", uploaded_by: "buyer" },
     ],
   });
   stores.BnplBank.push({ _id: "bk", bank_id: "HBL", code: "HBL", name: "HBL", active: true });
@@ -445,8 +444,8 @@ test("UPLOADS: signed links cannot be forged, tampered with, reused after expiry
   assert.equal((await call("GET", q({ exp: String(Number(u.searchParams.get("exp")) + 3600) }))).status, 404, "expiry extended");
   const expired = pf.signPrivateFileUrl(REL.cnic, { now: Date.now() - 3600 * 1000 });
   assert.equal((await call("GET", expired)).status, 410, "expired");
-  // only private upload folders / Cloudinary can ever be signed
-  for (const ref of ["../.env", "/etc/passwd", "Banners/x.png", "BNPL/../../.env", "C:\\Windows\\win.ini", "http://evil.test/x.png", "https://res.cloudinary.com.evil.test/x"]) {
+  // only relative paths inside private upload folders can ever be signed (never URLs)
+  for (const ref of ["../.env", "/etc/passwd", "Banners/x.png", "BNPL/../../.env", "C:\\Windows\\win.ini", "http://evil.test/x.png", "https://files.example.com/Dispute/DSP-A/x.png"]) {
     assert.equal(pf.signPrivateFileUrl(ref), "", ref);
   }
   assert.equal((await call("GET", good)).status, 200, "the genuine link works");
@@ -456,22 +455,22 @@ test("UPLOADS: dispute evidence — participants get signed links (no raw paths/
   for (const t of [T.buyerA(), T.sellerA(), T.admin()]) {
     const r = await call("GET", "/api/disputes/DSP-A", { token: t });
     assert.equal(r.status, 200);
-    assert.ok(!r.text.includes("file_path") && !r.text.includes("res.cloudinary.com") && !r.text.includes(REL.evidence));
-    const [local, cloud] = r.body.dispute.evidence;
+    assert.ok(!r.text.includes("file_path") && !r.text.includes("files.example.com") && !r.text.includes(REL.evidence));
+    const [local, external] = r.body.dispute.evidence;
     assert.match(local.url, /^\/api\/files\/private\?/);
-    assert.match(cloud.url, /^\/api\/files\/private\?/);
+    assert.equal(external.url, "", "external URLs are never signed, proxied or exposed");
     const file = await call("GET", local.url);
     assert.equal(file.text, "EVIDENCE-BYTES");
   }
   assert.equal((await call("GET", "/api/disputes/DSP-A", { token: T.buyerB() })).status, 403);
   assert.equal((await call("GET", "/api/disputes/DSP-A", { token: T.sellerB() })).status, 403);
   const list = await call("GET", "/api/disputes", { token: T.buyerA() });
-  assert.ok(!list.text.includes("file_path") && !list.text.includes("res.cloudinary.com"));
+  assert.ok(!list.text.includes("file_path") && !list.text.includes("files.example.com"));
   const admin = await call("GET", "/api/admin/disputes", { token: T.admin() });
   assert.equal(admin.status, 200);
-  assert.ok(!admin.text.includes("file_path") && !admin.text.includes("res.cloudinary.com"));
+  assert.ok(!admin.text.includes("file_path") && !admin.text.includes("files.example.com"));
   const order = await call("GET", "/api/orders/ORD-A", { token: T.buyerA() });
-  assert.ok(!order.text.includes("file_path") && !order.text.includes("res.cloudinary.com"));
+  assert.ok(!order.text.includes("file_path") && !order.text.includes("files.example.com"));
 });
 
 test("UPLOADS: bank officer document endpoint streams the file (no redirect to the storage URL)", async () => {
@@ -493,11 +492,17 @@ test("UPLOADS: bank officer document endpoint streams the file (no redirect to t
   assert.equal((await fetch(`${base}/api/bank/applications/BNPL-A/document/${DOC_ID}`, { headers: { Authorization: `Bearer ${T.buyerA()}` } })).status, 401, "buyer JWT is not an officer token");
 });
 
-test("UPLOADS: new private uploads get unguessable Cloudinary public_ids", () => {
+test("UPLOADS: new private uploads get unguessable file names (128-bit random suffix)", () => {
+  // Storage is the local filesystem / Railway Volume (no third-party storage).
+  // Behaviour on real files is covered in tests/auth/volume-storage.test.js.
   const src = readSrc("lib/storage.js");
-  assert.match(src, /publicId: `\$\{base\}_\$\{_privateSuffix\(\)\}`/, "BNPL");
-  assert.match(src, /publicId: `\$\{path\.parse\(safeName\)\.name\}_\$\{_privateSuffix\(\)\}`/, "Dispute");
   assert.match(src, /_privateSuffix = \(\) => crypto\.randomBytes\(16\)/);
+  assert.match(src, /return `\$\{p\.name\}_\$\{_privateSuffix\(\)\}\$\{p\.ext\}`/, "suffix helper");
+  for (const fn of ["saveBnplUploadAsync", "saveDisputeUploadAsync", "saveOrderUploadAsync"]) {
+    const start = src.indexOf(`async function ${fn}`);
+    const body = src.slice(start, src.indexOf("\n}", start));
+    assert.match(body, /_withSuffix\(filename\)/, fn);
+  }
 });
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -692,7 +697,7 @@ test("FLASK: the secret never leaves for non-internal origins", async () => {
     [`http://127.0.0.1:${port + 1}/x`, false],
     [`http://127.0.0.1:${port}.evil.test/x`, false],
     ["https://api.groq.com/openai/v1/chat", false],
-    ["https://res.cloudinary.com/demo/x", false],
+    ["https://files.example.com/x", false],
     [`http://evil.test/?u=http://127.0.0.1:${port}`, false],
   ];
   for (const [url, expected] of cases) assert.equal(isInternalRequest(axios, { url }), expected, url);

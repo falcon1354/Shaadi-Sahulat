@@ -22,7 +22,7 @@ const adminCategorySchema = new mongoose.Schema(
     label:          { type: String, required: true },
     // icon can hold either an emoji (e.g. "📦") or a PNG icon URL path
     icon:           { type: String, default: "📦" },
-    // Dowry / marketplace placeholder image (Cloudinary URL under CategoryPlaceholders/)
+    // Dowry / marketplace placeholder image (relative path under CategoryPlaceholders/ in the storage root)
     placeholder_image: { type: String, default: "" },
     subcategories:  { type: [subcategorySchema], default: [] },
     price_min:      { type: Number, default: 1000 },

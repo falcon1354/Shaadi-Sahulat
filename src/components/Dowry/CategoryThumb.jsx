@@ -4,7 +4,7 @@ import { resolveCategoryIconUrl } from '../../hooks/useCategories';
 
 /**
  * Category image for Dowry / dashboard.
- * Prefers placeholder_image (Cloudinary CategoryPlaceholders), then icon URL, then emoji/package.
+ * Prefers placeholder_image (CategoryPlaceholders upload), then icon URL, then emoji/package.
  */
 export default function CategoryThumb({
   category,

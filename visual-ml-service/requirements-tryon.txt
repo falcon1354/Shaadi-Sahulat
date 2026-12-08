@@ -1,0 +1,7 @@
+# Optional extras for the size-aware virtual try-on.
+# rembg gives a cleaner garment cut-out; when it is not installed,
+# tryon_generator.py falls back to a heuristic cut-out automatically.
+# Not installed in the production image (large dependency tree, first run
+# downloads the u2netp model). Install locally with:
+#   pip install -r requirements-tryon.txt
+rembg[cpu]>=2.0.50

@@ -58,7 +58,7 @@ export function resolveCategoryIconUrl(icon) {
   return null;
 }
 
-/** Prefer Cloudinary placeholder, then icon path/URL. */
+/** Prefer the uploaded placeholder image, then icon path/URL. */
 export function resolveCategoryPlaceholderUrl(cat) {
   if (!cat) return null;
   return (

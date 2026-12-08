@@ -1,5 +1,5 @@
 /**
- * Open a document URL that may be absolute (Cloudinary) or an API path
+ * Open a document URL that may be absolute (https) or an API path
  * requiring auth headers. Uses a blob tab so Authorization / custom headers work.
  */
 import { absoluteApiUrl } from "../api/base";
@@ -14,7 +14,7 @@ export async function openProtectedDocument(url, headers = {}) {
   const resolved = resolveMediaUrl(url);
   if (!resolved) return;
 
-  // Public / Cloudinary — open directly
+  // Public absolute URL — open directly
   if (/^https?:\/\/(?!localhost:5000\/api)/i.test(resolved) && !resolved.includes("/api/")) {
     window.open(resolved, "_blank", "noopener,noreferrer");
     return;

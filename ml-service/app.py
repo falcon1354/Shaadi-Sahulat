@@ -58,8 +58,34 @@ def _require_internal_secret():
         return jsonify({"success": False, "error": "Forbidden"}), 401
     return None
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+
+GENERIC_5XX_MESSAGE = "Internal error in the ML service."
+
+
+@app.after_request
+def _redact_5xx(response):
+    """5xx JSON bodies: log the exception text server-side, return a generic message
+    (str(exc) can contain internal paths/hosts; the Node API forwards bodies to browsers).
+    4xx validation messages are left unchanged."""
+    if response.status_code < 500 or not response.is_json:
+        return response
+    data = response.get_json(silent=True)
+    if not isinstance(data, dict):
+        return response
+    changed = False
+    for key in ("error", "reason", "message"):
+        value = data.get(key)
+        if isinstance(value, str) and value not in ("Forbidden", GENERIC_5XX_MESSAGE):
+            print(f"[error] {request.method} {request.path} -> {response.status_code} {key}: {value}", flush=True)
+            data[key] = GENERIC_5XX_MESSAGE
+            changed = True
+    if changed:
+        data.pop("suggestion", None)  # developer hints (start commands, ports) are not for clients
+        response.set_data(json.dumps(data))
+    return response
+
+
+from storage_paths import DATA_DIR, MODEL_DIR  # persistent storage (Railway Volume) — see storage_paths.py
 
 
 # ── Health check ───────────────────────────────────────────────────────────

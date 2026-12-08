@@ -14,7 +14,7 @@ Railway project "ShaadiSahulat"  (one region for all four services)
   visual-ml   Flask + PyTorch (CPU)       root /visual-ml-service   PUBLIC domain (only /images + /health open)
   ml-service  Flask + scikit-learn        root /ml-service          private only
   MongoDB     Railway template, volume                              private only
-External: Resend (email over HTTPS), Cloudinary (images), Groq, Kling/fal (try-on), Polar (cards)
+External: Resend (email over HTTPS), Groq, Kling/fal (try-on), Polar (cards). Files: Railway Volumes (section 13)
 Not deployed at launch: tone-voice (Kokoro TTS)  ->  REVIEW_TTS_ENABLED=false
 ```
 
@@ -114,7 +114,7 @@ node scripts/hash-bank-officer-password.js                                      
 | `RESEND_API_KEY` | R | Resend dashboard (section 4) |
 | `RESEND_FROM` | R | `ShaadiSahulat <no-reply@mail.yourdomain.com>` (verified domain) |
 | `RESEND_REPLY_TO` | O | support address |
-| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | R | Cloudinary dashboard (missing = silent fallback to disk lost on redeploy) |
+| `UPLOAD_ROOT=/data/uploads`, `STORAGE_REQUIRE_PERSISTENT=true` | R | Railway Volume mounted at `/data` (section 13) |
 | `BANK_OFFICER_EMAIL`, `BANK_OFFICER_PASSWORD_HASH` | R for bank portal | you choose; hash from script |
 | `REVIEW_TTS_ENABLED` | R | `false` |
 | `GROQ_API_KEY`, `GROQ_MODEL` | O | console.groq.com (falls back to rule-based) |
@@ -126,11 +126,11 @@ node scripts/hash-bank-officer-password.js                                      
 One-time seed variables (run once, then remove): `ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD`, `ADMIN_SEED_NAME`.
 
 ### `ml-service`
-`INTERNAL_API_SECRET` (R), `FRONTEND_ORIGIN` (R), `ML_SERVICE_HOST=::` (R), `FLASK_DEBUG=false` (R). No Mongo, no Cloudinary.
+`INTERNAL_API_SECRET` (R), `FRONTEND_ORIGIN` (R), `ML_SERVICE_HOST=::` (R), `FLASK_DEBUG=false` (R), `ML_DATA_ROOT=/data` (R, volume). No Mongo.
 
 ### `visual-ml`
 `INTERNAL_API_SECRET` (R), `FRONTEND_ORIGIN` (R), `MONGODB_URI` (R, same as api), `VISUAL_ML_HOST=::` (R), `FLASK_DEBUG=false` (R),
-`CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` (R), `GROQ_API_KEY` (O),
+`VISUAL_ML_DATA_ROOT=/data` (R, volume), `STORAGE_REQUIRE_PERSISTENT=true` (R), `GROQ_API_KEY` (O),
 `TRYON_PROVIDER` + `KLING_API_KEY` or `KLING_ACCESS_KEY`+`KLING_SECRET_KEY`, or `FAL_KEY` (O, needed for real try-on images).
 
 ### Vercel
@@ -191,7 +191,7 @@ Windows backup tooling: run one backup and one scratch restore per `scripts/back
 | **Railway total** | **about $30/month (plausible range $20–45)**; billed on actual use, minimum $5 |
 | Resend | $0 on the free plan (100/day, 3,000/month); $20/month Pro only if you exceed it |
 | Domain for Resend | about $10–15/year if you do not already own one (estimate) |
-| Cloudinary, Groq, Vercel | free tiers assumed; check your own usage |
+| Groq, Vercel | free tiers assumed; check your own usage |
 
 Railway rates used: RAM $10/GB-month, CPU $20/vCPU-month, egress $0.05/GB, volume $0.15/GB-month. Replace these with measured values from the
 Railway dashboard after a few days.
@@ -201,7 +201,7 @@ Railway dashboard after a few days.
 - Tone-voice (Kokoro TTS) is disabled; review voice features stay off until hosted separately.
 - There is no dedicated defect-detection model in the code (only keyword sentiment and dispute logic).
 - Real try-on images need a paid provider key. First `visual-ml` start downloads ImageNet weights (no fine-tuned `.pth` is committed).
-- Cloudinary must be configured or uploads silently go to disk that is lost on redeploy.
+- Each service that stores files needs its Railway Volume (section 13); with `STORAGE_REQUIRE_PERSISTENT=true`, uploads are refused rather than lost on redeploy.
 - Only one `FRONTEND_ORIGIN` is supported.
 - `visual-ml` has a public domain, but only `/images/*` and `/health` work without the shared secret.
 
@@ -210,10 +210,49 @@ Railway dashboard after a few days.
 1. `GET https://<api>/api/health` is ok; api logs show `MongoDB connected`; visual-ml `/health` responds on its public domain.
 2. Buyer registration: OTP **email arrives from your domain**, code verifies, login works, refresh keeps the session.
 3. Password reset email arrives and the link works.
-4. Seller registration and login; product upload with images (URLs are Cloudinary).
+4. Seller registration and login; product upload with images (URLs are `/images/...`, stored on the visual-ml volume).
 5. Admin login (seeded) and dashboard. Bank officer login and application review.
 6. Recommendations (api -> visual-ml), price/budget estimation (api -> ml-service), try-on (needs provider key).
 7. BNPL end to end, Socket.IO notifications (no CORS/401 errors in the browser console), dispute chat.
 8. Polar sandbox payment and webhook (if enabled).
 9. Redeploy `api` and confirm uploaded images and documents still load.
 10. Run a backup and confirm it verifies.
+
+## 13. File storage (Railway Volumes)
+
+No third-party storage is used. Each service writes files to its own Railway
+Volume (a volume belongs to exactly one service). Files on a volume survive
+restarts and redeploys; anything written outside it is lost on every deploy.
+
+| Service | Volume mount path | Variable | Stored there | Visibility |
+|---|---|---|---|---|
+| `api` (Shaadi-Sahulat) | `/data` | `UPLOAD_ROOT=/data/uploads` | `Banners/`, `Categories/`, `CategoryPlaceholders/`, `Reviews/` | public: `/uploads/<dir>/…` |
+| | | | `BNPL/`, `Dispute/`, `Order/` (CNIC, bills, evidence) | **private**: only short-lived signed `/api/files/private` links |
+| `visual-ml-service` | `/data` | `VISUAL_ML_DATA_ROOT=/data` | `uploads/<category>/<product>/` seller product images; `training/dowry_profiles/`; `data/market_prices.json` | product images public via the API's `/images/…` route; the rest internal |
+| `ml-service` | `/data` | `ML_DATA_ROOT=/data` | `data/user_profiles_synthetic.csv` (grows), `models/*.pkl` | internal only |
+
+All three services also accept Railway's automatic `RAILWAY_VOLUME_MOUNT_PATH`
+when the explicit variable is not set. Set `STORAGE_REQUIRE_PERSISTENT=true` on
+`api` and `visual-ml-service` so uploads are refused (503) rather than written to
+temporary disk if a volume is ever missing. Each service logs its storage root at
+start-up (`[Server] File storage` / `[storage]`).
+
+Notes:
+- MongoDB stores only **relative** references (`Banners/x.png`, `/images/<category>/<id>/<file>`),
+  so moving or re-attaching a volume never breaks stored data.
+- Files bundled with the code are a read-only fallback; nothing in the repository is
+  copied or deleted. `ml-service` copies its bundled dataset/model into an empty
+  volume on first start (never overwrites).
+- Public product images go through the API's `GET /images/*` route: seller uploads are
+  streamed from `visual-ml-service`'s volume over the private network; anything not on
+  the volume (the original catalogue images in `public/images`) gets a redirect to the
+  frontend's static copy (`IMAGE_FALLBACK_ORIGIN`, default `FRONTEND_ORIGIN`).
+  To use it, set **this project's** Vercel variable `VITE_ML_URL` to the API URL and the
+  API variable `VISUAL_ML_PUBLIC_URL` to the API URL. Nothing is configured in
+  `vercel.json`, so other Vercel projects built from this repository are unaffected.
+- Price statistics: seller uploads refresh `data/market_prices.json` on the volume only.
+  The MongoDB collection `category_price_stats` (never read by the application) is
+  written only by the manual scraper/CLI tools (`write_db=True`).
+- Try-on photos and results are **not stored**: results are returned inline.
+- A service with a volume has a short restart gap on each deploy (no overlap).
+- Back up volumes separately from MongoDB if the uploaded files matter.

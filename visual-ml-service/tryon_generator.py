@@ -445,33 +445,18 @@ def _to_jpg_bytes(data: bytes, *, max_side: int = 1536, quality: int = 90) -> by
 
 def _kling_image_payload(data: bytes, *, prefer_png: bool = False) -> str:
     """
-    Prefer a public HTTPS URL (Cloudinary) so Kling can fetch the image;
-    otherwise send raw base64 (no data: prefix).
+    Raw base64 (no data: prefix) for the Kling API.
+
+    The buyer's own photo is never written to storage just to hand the provider
+    a URL: Kling accepts base64 directly (this was already the fallback).
 
     prefer_png=True keeps garment alpha (cutouts) instead of baking a JPEG background.
     """
     if prefer_png:
         # Keep alpha so Kling sees a dress cutout, not a studio scene
         payload_bytes = _rgba_to_png_bytes(_open_rgb(data))
-        filename = f"kling_{uuid.uuid4().hex[:10]}.png"
     else:
         payload_bytes = _to_jpg_bytes(data)
-        filename = f"kling_{uuid.uuid4().hex[:10]}.jpg"
-
-    try:
-        from cloudinary_storage import is_configured, upload_bytes
-
-        if is_configured():
-            result = upload_bytes(
-                payload_bytes,
-                folder="tryon/inputs",
-                filename=filename,
-            )
-            url = result.get("secure_url") or result.get("url")
-            if url:
-                return url
-    except Exception as exc:
-        print(f"[tryon] kling input upload skipped: {exc}")
     return base64.b64encode(payload_bytes).decode("ascii")
 
 
@@ -814,19 +799,18 @@ def _try_fal_tryon(person_bytes: bytes, garment_bytes: bytes, fit: dict) -> Opti
 
 
 def save_tryon_image(img: Image.Image) -> tuple[str, str]:
-    """Save to uploads/tryon (and Cloudinary when configured); return (filename, url)."""
+    """
+    Return (filename, url) for a try-on result WITHOUT storing it anywhere.
+
+    The result is a composite of the buyer's own photo, so it is not written to
+    disk or to the persistent volume: the url is an inline data: URL that the
+    browser shows directly (same result_image_url field as before). This also
+    works when this service is private (its /images route is not public).
+    """
     name = f"tryon_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.jpg"
-    path = os.path.join(TRYON_OUT_DIR, name)
-    img.convert("RGB").save(path, format="JPEG", quality=92)
-    url = f"/images/tryon/{name}"
-    try:
-        from cloudinary_storage import is_configured, upload_file
-        if is_configured():
-            result = upload_file(path, folder="tryon", public_id=os.path.splitext(name)[0])
-            url = result.get("secure_url") or url
-    except Exception as exc:
-        print(f"[tryon] Cloudinary upload skipped: {exc}")
-    return name, url
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=88)
+    return name, "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def run_tryon(

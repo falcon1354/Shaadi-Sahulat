@@ -9,7 +9,7 @@ import os
 import numpy as np
 from kmeans_trainer import load_model, FEATURE_COLUMNS
 
-MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+from storage_paths import MODEL_DIR  # persistent storage (Railway Volume) — see storage_paths.py
 MAX_ADJUSTMENT = 0.20  # ±20% cap
 
 

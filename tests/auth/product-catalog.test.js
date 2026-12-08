@@ -64,10 +64,16 @@ test.before(() => {
 });
 test.after(() => restoreDb());
 
-test("useLocalCatalog only when VISUAL_ML_URL is unset/blank", () => {
+test("MongoDB catalog by default; Flask only with VISUAL_ML_URL + CATALOG_VIA_VISUAL_ML=true", () => {
   assert.equal(catalog.useLocalCatalog({}), true);
   assert.equal(catalog.useLocalCatalog({ VISUAL_ML_URL: "  " }), true);
-  assert.equal(catalog.useLocalCatalog({ VISUAL_ML_URL: "http://visual-ml.railway.internal:5002" }), false);
+  // VISUAL_ML_URL alone keeps MongoDB (marketplace/sign-up must not depend on the ML service)
+  assert.equal(catalog.useLocalCatalog({ VISUAL_ML_URL: "http://visual-ml.railway.internal:5002" }), true);
+  assert.equal(catalog.useLocalCatalog({ VISUAL_ML_URL: "http://visual-ml.railway.internal:5002", CATALOG_VIA_VISUAL_ML: "false" }), true);
+  assert.equal(catalog.useLocalCatalog({ VISUAL_ML_URL: "http://visual-ml.railway.internal:5002", CATALOG_VIA_VISUAL_ML: "TRUE" }), false);
+  assert.equal(catalog.useLocalCatalog({ VISUAL_ML_URL: "http://visual-ml.railway.internal:5002", CATALOG_VIA_VISUAL_ML: " true " }), false);
+  // the opt-in has no effect without a service URL
+  assert.equal(catalog.useLocalCatalog({ CATALOG_VIA_VISUAL_ML: "true" }), true);
 });
 
 test("public listing: only available, non-retired products; hidden fields stripped; newest first", async () => {

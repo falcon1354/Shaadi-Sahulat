@@ -20,9 +20,7 @@ from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 import joblib
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
-CSV_PATH = os.path.join(DATA_DIR, "user_profiles_synthetic.csv")
+from storage_paths import DATA_DIR, MODEL_DIR, CSV_PATH  # persistent storage (Railway Volume) — see storage_paths.py
 
 PRIORITY_MAP = {"High": 3, "Medium": 2, "Low": 1}
 FEATURE_COLUMNS = [

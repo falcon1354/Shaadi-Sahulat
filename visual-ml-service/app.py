@@ -29,7 +29,7 @@ from config import (
     MAX_UPLOAD_SIZE_MB, MAX_RESULTS_DEFAULT,
     FLASK_HOST, FLASK_PORT,
     MODEL_DIR, BACKBONE, FINE_TUNED_MODEL_PATH,
-    CATALOG_DIR, UPLOADS_DIR, DESCRIPTIONS_FILE, TRAINING_DATA_DIR,
+    CATALOG_DIR, UPLOADS_DIR, BUNDLED_UPLOADS_DIR, DESCRIPTIONS_FILE, TRAINING_DATA_DIR,
 )
 from seller_routes import seller_bp
 from dowry_routes import dowry_bp
@@ -77,13 +77,15 @@ except ImportError:
     def print_dataset_report(*_a, **_k):
         pass
 
-from internal_auth import install_internal_guard, frontend_origins, debug_enabled
+from internal_auth import install_internal_guard, install_error_redaction, frontend_origins, debug_enabled
 
 app = Flask(__name__)
 # Browser access is limited to the configured frontend; everything except /images
 # and /health additionally requires the Node backend's X-Internal-Secret.
 CORS(app, origins=frontend_origins())
 install_internal_guard(app)
+# 5xx bodies: exception text goes to the server log, clients get a generic message.
+install_error_redaction(app)
 
 # Register blueprints
 app.register_blueprint(seller_bp)
@@ -96,16 +98,39 @@ app.register_blueprint(tryon_bp)
 
 @app.route("/images/<path:image_path>")
 def serve_catalog_image(image_path):
-    """Serve product images. Checks uploads/ first, then catalog/ fallback."""
-    # uploads/ is the primary store for seller product images
-    uploads_full = os.path.join(UPLOADS_DIR, image_path)
-    if os.path.exists(uploads_full):
-        return send_from_directory(UPLOADS_DIR, image_path)
-    # catalog/ fallback for legacy seed data
+    """
+    Serve product images: persistent storage (UPLOADS_DIR, a Railway Volume in
+    production) first, then files bundled with the code, then the legacy catalog.
+    send_from_directory rejects paths outside each directory.
+    """
+    for directory in dict.fromkeys((UPLOADS_DIR, BUNDLED_UPLOADS_DIR)):
+        if os.path.isfile(os.path.join(directory, image_path)):
+            return send_from_directory(directory, image_path)
     return send_from_directory(CATALOG_DIR, image_path)
 
 
 # ── Health ─────────────────────────────────────────────────────────────────
+
+_HEALTH_STATS = {"at": -1e9, "value": None}
+_HEALTH_STATS_TTL = 30.0
+
+
+def _cached_index_stats() -> dict:
+    """
+    Index statistics for /health, cached for 30 s. Railway's health check and the frontend's
+    ml-health poll call /health often; without the cache each call queries MongoDB (and takes
+    ~10 s if the database is unreachable). A failed lookup is cached too, as "unknown".
+    """
+    import time
+    now = time.monotonic()
+    if _HEALTH_STATS["value"] is None or now - _HEALTH_STATS["at"] > _HEALTH_STATS_TTL:
+        try:
+            _HEALTH_STATS["value"] = get_index_stats()
+        except Exception:  # noqa: BLE001 — health must still answer
+            _HEALTH_STATS["value"] = {"index_exists": False, "total_products": 0, "seller_products": 0, "tfidf_fitted": False}
+        _HEALTH_STATS["at"] = now
+    return _HEALTH_STATS["value"]
+
 
 @app.route("/health", methods=["GET"])
 def health():
@@ -126,7 +151,7 @@ def health():
         })
     from model import is_model_fine_tuned
     fine_tuned   = is_model_fine_tuned()
-    stats        = get_index_stats()
+    stats        = _cached_index_stats()
     emb_dim      = 1280 if BACKBONE == "efficientnet_b0" else 2048
     return jsonify({
         "status":               "ok",

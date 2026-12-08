@@ -382,7 +382,7 @@ in MongoDB atomically.
 Return 200 only after all three succeed.
 
 ### GET /seller/product/{product_id}/images
-Return just the image metadata (not embeddings). Include signed Cloudinary URLs
+Return just the image metadata (not embeddings). Include image URLs
 or local serving URLs.
 
 ---

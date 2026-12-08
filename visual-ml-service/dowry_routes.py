@@ -14,10 +14,11 @@ import uuid
 from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify
 from pymongo import MongoClient
-from config import MONGO_URI, MONGO_DB, PRODUCTS_COLLECTION
+from config import MONGO_URI, MONGO_DB, PRODUCTS_COLLECTION, DOWRY_PROFILES_DIR
 from price_stats import category_price_map, rebuild_price_stats
 
-PROFILES_DIR = os.path.join(os.path.dirname(__file__), "training", "dowry_profiles")
+# Saved dowry profiles (training data) live on persistent storage (config.DATA_ROOT).
+PROFILES_DIR = DOWRY_PROFILES_DIR
 os.makedirs(PROFILES_DIR, exist_ok=True)
 
 dowry_bp = Blueprint("dowry", __name__, url_prefix="/dowry")

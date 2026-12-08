@@ -6,7 +6,8 @@ const fs = require('fs');
 const Banner = require('../models/Banner');
 const { requireAdmin, requireSeller } = require('../lib/auth');
 const { requireRoles } = require('../lib/authorize');
-const { UPLOAD_BASE, publicUrl, saveBannerUploadAsync } = require('../lib/storage');
+const { UPLOAD_BASE, publicUrl, saveBannerUploadAsync, deletePublicUpload } = require('../lib/storage');
+const { assertImageBuffer, isSafeHttpsUrl } = require('../lib/imageValidation');
 
 const BANNER_ROOT = path.join(UPLOAD_BASE, 'Banners');
 if (!fs.existsSync(BANNER_ROOT)) {
@@ -18,14 +19,34 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ok = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(file.mimetype);
-    cb(ok ? null : new Error('Invalid file type. Use JPG/PNG/WebP/GIF.'), ok);
+    cb(ok ? null : Object.assign(new Error('Invalid file type. Use JPG/PNG/WebP/GIF.'), { status: 400 }), ok);
   },
 });
 
+const BANNER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+// Validates the real file content (not the browser-declared type) before storing.
 async function storeBannerImage(file) {
-  const ext = path.extname(file.originalname) || '.jpg';
+  const { ext } = assertImageBuffer(file.buffer, { allowed: BANNER_TYPES, maxBytes: 5 * 1024 * 1024 });
   const filename = `banner-${Date.now()}-${Math.floor(Math.random() * 1000)}${ext}`;
   return saveBannerUploadAsync(filename, file.buffer);
+}
+
+// An image_url given in the request body (instead of a file) must be https.
+function bodyImageUrl(req) {
+  const u = req.body && req.body.image_url;
+  if (u === undefined || u === null || u === '') return null;
+  if (!isSafeHttpsUrl(u)) {
+    throw Object.assign(new Error('image_url must be an https:// URL.'), { status: 400 });
+  }
+  return u;
+}
+
+// Storage/validation errors carry their own 4xx/5xx status; everything else keeps the previous 500 response.
+function sendError(res, err) {
+  const status = Number(err && err.status);
+  if (status >= 400 && status < 600) return res.status(status).json({ success: false, error: err.message, code: err.code });
+  return res.status(500).json({ success: false, error: err.message });
 }
 
 // ── GET /api/banners/active (Public) ──────────────────────────────────────────
@@ -135,12 +156,14 @@ router.post('/seller-offer', requireSeller, upload.single('image'), async (req, 
       return res.status(400).json({ success: false, error: 'Title or offer text is required' });
     }
 
-    // Validate schedule
-    const start = start_at ? new Date(start_at) : new Date();
-    const end = end_at ? new Date(end_at) : new Date(Date.now() + 24 * 60 * 60 * 1000);
+    // Validate schedule. "now" is taken first and used as the default start, so an
+    // offer without start_at starts immediately (previously the default start was
+    // created a few ms BEFORE "now" and intermittently failed the check below).
     const now = new Date();
+    const start = start_at ? new Date(start_at) : now;
+    const end = end_at ? new Date(end_at) : new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
-    if (start < now) {
+    if (start_at && start < now) {
       return res.status(400).json({ success: false, error: 'Start time must be in the future' });
     }
     const durationHours = (end - start) / (1000 * 60 * 60);
@@ -154,8 +177,8 @@ router.post('/seller-offer', requireSeller, upload.single('image'), async (req, 
     let imageUrl = '';
     if (req.file) {
       imageUrl = await storeBannerImage(req.file);
-    } else if (req.body.image_url) {
-      imageUrl = req.body.image_url;
+    } else if (bodyImageUrl(req)) {
+      imageUrl = bodyImageUrl(req);
     } else {
       return res.status(400).json({ success: false, error: 'Banner image is required' });
     }
@@ -188,7 +211,7 @@ router.post('/seller-offer', requireSeller, upload.single('image'), async (req, 
       },
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendError(res, err);
   }
 });
 
@@ -263,8 +286,8 @@ router.post('/', requireAdmin, upload.single('image'), async (req, res) => {
     let imageUrl = '';
     if (req.file) {
       imageUrl = await storeBannerImage(req.file);
-    } else if (req.body.image_url) {
-      imageUrl = req.body.image_url;
+    } else if (bodyImageUrl(req)) {
+      imageUrl = bodyImageUrl(req);
     } else {
       return res.status(400).json({ success: false, error: 'Banner image is required' });
     }
@@ -294,7 +317,7 @@ router.post('/', requireAdmin, upload.single('image'), async (req, res) => {
       },
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendError(res, err);
   }
 });
 
@@ -308,10 +331,11 @@ router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
 
     const { title, link_type, link_value, start_at, end_at, is_active, sort_order, category_id, storefront } = req.body || {};
 
+    const previousImage = banner.image_url;
     if (req.file) {
       banner.image_url = await storeBannerImage(req.file);
-    } else if (req.body.image_url) {
-      banner.image_url = req.body.image_url;
+    } else if (bodyImageUrl(req)) {
+      banner.image_url = bodyImageUrl(req);
     }
 
     if (title !== undefined) banner.title = title;
@@ -325,6 +349,8 @@ router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
     if (sort_order !== undefined) banner.sort_order = Number(sort_order);
 
     await banner.save();
+    // Image replaced → remove the old uploaded file (public uploads in the storage root only).
+    if (previousImage && previousImage !== banner.image_url) await deletePublicUpload(previousImage);
 
     return res.json({
       success: true,
@@ -335,7 +361,7 @@ router.put('/:id', requireAdmin, upload.single('image'), async (req, res) => {
       },
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendError(res, err);
   }
 });
 
@@ -347,13 +373,8 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       return res.status(404).json({ success: false, error: 'Banner not found' });
     }
 
-    // Delete the image file from disk
-    if (banner.image_url && !banner.image_url.startsWith('http')) {
-      const imgPath = path.join(UPLOAD_BASE, banner.image_url);
-      if (fs.existsSync(imgPath)) {
-        try { fs.unlinkSync(imgPath); } catch (e) { /* ignore */ }
-      }
-    }
+    // Delete the uploaded image (storage root only; external URLs are left alone)
+    await deletePublicUpload(banner.image_url);
 
     return res.json({ success: true, message: 'Banner deleted successfully' });
   } catch (err) {
@@ -371,13 +392,8 @@ async function cleanupExpiredBanners() {
     }).lean();
 
     for (const banner of expired) {
-      // Delete image file from disk
-      if (banner.image_url && !banner.image_url.startsWith('http')) {
-        const imgPath = path.join(UPLOAD_BASE, banner.image_url);
-        if (fs.existsSync(imgPath)) {
-          try { fs.unlinkSync(imgPath); } catch (e) { /* ignore */ }
-        }
-      }
+      // Delete the uploaded image (storage root only; external URLs are left alone)
+      await deletePublicUpload(banner.image_url);
       // Remove the DB record completely
       await Banner.deleteOne({ _id: banner._id });
       console.log(`[BannerCleanup] Expired banner removed: ${banner.banner_id} (${banner.title})`);

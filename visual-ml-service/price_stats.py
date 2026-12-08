@@ -1,9 +1,12 @@
 """
 Category / subcategory market-price statistics
 ==============================================
-Rebuilds live averages from available seller_products and writes:
-  1. MongoDB collection `category_price_stats`
-  2. JSON file `data/market_prices.json`  (used by dowry estimation)
+Rebuilds live averages from available seller_products (READ-ONLY query) and writes:
+  1. JSON file `data/market_prices.json`  (used by dowry estimation; on persistent storage)
+  2. MongoDB collection `category_price_stats` — ONLY when write_db=True.
+     Nothing in the application reads that collection, so seller uploads and the
+     /dowry/category-prices?refresh=1 endpoint never write it; only the manual
+     scraper tools opt in (unchanged behaviour for them).
 
 Priority bands (around the stored average), matching the dowry wizard:
   High   → 1.10×avg … 1.45×avg
@@ -17,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, median
@@ -32,10 +36,12 @@ if _root_env.is_file():
 
 from pymongo import MongoClient
 
-from config import DATA_DIR, MONGO_DB, MONGO_URI, PRODUCTS_COLLECTION, is_retired_category
+from config import DATA_DIR, WRITABLE_DATA_DIR, MONGO_DB, MONGO_URI, PRODUCTS_COLLECTION, is_retired_category
 
 STATS_COLLECTION = "category_price_stats"
-MARKET_PRICES_FILE = os.path.join(DATA_DIR, "market_prices.json")
+# Runtime copy on persistent storage (== the bundled path in local development).
+MARKET_PRICES_FILE = os.path.join(WRITABLE_DATA_DIR, "market_prices.json")
+BUNDLED_MARKET_PRICES_FILE = os.path.join(DATA_DIR, "market_prices.json")
 
 PRIORITY_BANDS = {
     "High":   (1.10, 1.45),
@@ -83,9 +89,11 @@ def _get_db():
     return client, client[MONGO_DB]
 
 
-def rebuild_price_stats(db=None) -> dict:
+def rebuild_price_stats(db=None, write_db: bool = False) -> dict:
     """
-    Aggregate available products by major_category → subcategory and persist.
+    Aggregate available products by major_category → subcategory (read-only) and
+    write market_prices.json. The MongoDB collection is replaced only when
+    write_db=True (delete + insert, so it is never done implicitly).
     Returns the payload written to market_prices.json.
     """
     own_client = None
@@ -138,9 +146,15 @@ def rebuild_price_stats(db=None) -> dict:
             "categories": categories,
         }
 
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(MARKET_PRICES_FILE, "w", encoding="utf-8") as fh:
+        os.makedirs(os.path.dirname(MARKET_PRICES_FILE), exist_ok=True)
+        # Atomic replace: concurrent uploads never leave a half-written file.
+        tmp = f"{MARKET_PRICES_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, MARKET_PRICES_FILE)
+
+        if not write_db:
+            return payload
 
         db[STATS_COLLECTION].delete_many({})
         docs = []
@@ -178,13 +192,18 @@ def rebuild_price_stats(db=None) -> dict:
 
 
 def load_market_prices() -> dict:
-    """Read the JSON snapshot; rebuild from Mongo if the file is missing."""
-    if os.path.isfile(MARKET_PRICES_FILE):
-        try:
-            with open(MARKET_PRICES_FILE, encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            pass
+    """
+    Read the JSON snapshot: the runtime copy on persistent storage first, then the
+    copy bundled with the code. Only if both are missing is it rebuilt from Mongo
+    (so moving storage to an empty volume never triggers a rebuild by itself).
+    """
+    for path in dict.fromkeys((MARKET_PRICES_FILE, BUNDLED_MARKET_PRICES_FILE)):
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return json.load(fh)
+            except (OSError, json.JSONDecodeError):
+                pass
     return rebuild_price_stats()
 
 
@@ -198,7 +217,7 @@ def category_price_map(payload: dict | None = None) -> dict:
 
 
 if __name__ == "__main__":
-    result = rebuild_price_stats()
+    result = rebuild_price_stats(write_db=True)  # manual CLI run: keeps its original behaviour
     cats = result.get("categories") or {}
     print(f"Wrote {MARKET_PRICES_FILE}")
     print(f"{len(cats)} major categories")
